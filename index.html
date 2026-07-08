@@ -4015,5 +4015,16 @@ function showEmbeddedDataBanner(){
 
 </script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script>
+const supabaseUrl = "https://ycyoimuvefewvgoquvdm.supabase.co/rest/v1/";
+const supabaseKey = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InljeW9pbXV2ZWZld3Znb3F1dmRtIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODM0OTQxMjQsImV4cCI6MjA5OTA3MDEyNH0.jDAgF0sQNdsKPfckedJgIMAeFdg_i4uwtn7lEAdbTfs";
+
+const supabase = window.supabase.createClient(
+  supabaseUrl,
+  supabaseKey
+);
+
+console.log("Supabase connected!");
+</script>
 </body>
 </html>
