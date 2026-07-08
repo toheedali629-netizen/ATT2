@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Attendance Management System</title>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <style>
 :root{
   --primary:#1565c0; --primary-dark:#0d47a1;
@@ -198,7 +199,21 @@ select.map-select{font-size:11px;padding:4px 6px;}
 </style>
 </head>
 <body>
-<div class="app">
+<div id="loginOverlay" style="position:fixed;inset:0;background:linear-gradient(135deg,#0d47a1,#1565c0);display:flex;align-items:center;justify-content:center;z-index:500;">
+  <div style="background:#fff;border-radius:12px;padding:36px 32px;width:340px;max-width:90%;box-shadow:0 10px 40px rgba(0,0,0,.3);">
+    <div style="text-align:center;margin-bottom:20px;">
+      <div style="font-size:36px;">🌍</div>
+      <h2 style="color:#0d47a1;margin-top:8px;font-size:17px;">Attendance Management System</h2>
+      <div style="color:#78909c;font-size:12px;margin-top:2px;">Sign in to continue</div>
+    </div>
+    <div class="form-group"><label>Email</label><input type="email" id="loginEmail" placeholder="you@company.com" style="width:100%;"></div>
+    <div class="form-group"><label>Password</label><input type="password" id="loginPassword" placeholder="••••••••" style="width:100%;"></div>
+    <div id="loginError" style="display:none;color:#e53935;font-size:12.5px;margin-bottom:10px;"></div>
+    <button class="btn-primary" id="loginBtn" style="width:100%;" onclick="doLogin()">Sign In</button>
+    <div style="text-align:center;margin-top:14px;font-size:11.5px;color:#90a4ae;">Data is stored securely in the cloud and shared across your team.</div>
+  </div>
+</div>
+<div class="app" id="appRoot" style="display:none;">
   <div class="sidebar">
     <div class="logo">
       <div class="globe">🌍</div>
@@ -233,6 +248,10 @@ select.map-select{font-size:11px;padding:4px 6px;}
           </div>
         </div>
         <div class="datetime" id="dateTime"></div>
+        <div style="display:flex;align-items:center;gap:10px;border-left:1px solid #e0e6eb;padding-left:16px;">
+          <span id="currentUserEmail" style="font-size:12.5px;color:var(--muted);"></span>
+          <button class="btn-outline btn-sm" onclick="doLogout()">Logout</button>
+        </div>
       </div>
     </div>
     <div class="content">
@@ -869,101 +888,71 @@ select.map-select{font-size:11px;padding:4px 6px;}
    shared via WhatsApp/USB/email to another PC. If this browser already has its
    own data (e.g. you're reopening the file on the same PC), we don't silently
    overwrite it — a banner lets you choose to load the embedded snapshot instead. */
-let EMBEDDED_DATA = null;
-try{
-  const _tag = document.getElementById('ams-embedded-data');
-  if(_tag && _tag.textContent.trim() && _tag.textContent.trim() !== 'null') EMBEDDED_DATA = JSON.parse(_tag.textContent);
-}catch(e){ EMBEDDED_DATA = null; }
-const _hasExistingLocalData = !!localStorage.getItem('ams_employees');
-const _autoApplyEmbedded = EMBEDDED_DATA && !_hasExistingLocalData;
+/* ================= CLOUD STORAGE (Supabase) =================
+   All data (employees, attendance, shifts, projects, leaves, departments,
+   roster, recycle bin) lives in a shared Supabase Postgres database instead
+   of this browser's local storage — so every signed-in staff member, on any
+   device, sees and edits the same live data. */
+const SUPABASE_URL = 'https://atufcickbbgrjrkvwvxt.supabase.co';
+const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImF0dWZjaWNrYmJncmpya3Z3dnh0Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODM0NzIwNjQsImV4cCI6MjA5OTA0ODA2NH0.i_3e2DAx4rQoNCx9J7fOXm6CDpN7I35xewzRF46kivU';
+const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
-let employees = _autoApplyEmbedded ? (EMBEDDED_DATA.employees||null) : JSON.parse(localStorage.getItem('ams_employees') || 'null');
-let departments = _autoApplyEmbedded ? (EMBEDDED_DATA.departments||null) : JSON.parse(localStorage.getItem('ams_departments') || 'null');
-let attendance = []; // placeholder until boot() below loads the real data from IndexedDB / embedded snapshot
-let leaves = _autoApplyEmbedded ? (EMBEDDED_DATA.leaves||null) : JSON.parse(localStorage.getItem('ams_leaves') || 'null');
-let shifts = _autoApplyEmbedded ? (EMBEDDED_DATA.shifts||null) : JSON.parse(localStorage.getItem('ams_shifts') || 'null');
-let shiftRoster = _autoApplyEmbedded ? (EMBEDDED_DATA.shiftRoster||null) : JSON.parse(localStorage.getItem('ams_shiftRoster') || 'null');
-let projects = _autoApplyEmbedded ? (EMBEDDED_DATA.projects||null) : JSON.parse(localStorage.getItem('ams_projects') || 'null');
-let recycleBin = _autoApplyEmbedded ? (EMBEDDED_DATA.recycleBin||null) : JSON.parse(localStorage.getItem('ams_recycleBin') || 'null');
-if(!recycleBin) recycleBin = [];
+let employees = [];
+let departments = [];
+let attendance = []; // populated by boot() below from Supabase
+let leaves = [];
+let shifts = [];
+let shiftRoster = [];
+let projects = [];
+let recycleBin = [];
 
 function uid(){ return Date.now().toString(36)+Math.random().toString(36).substr(2,5); }
 
-/* ================= LARGE-SCALE STORAGE (IndexedDB) =================
-   Attendance can grow into the tens or hundreds of thousands of rows — far
-   beyond what plain localStorage can safely hold (browsers typically cap it
-   around 5–10MB total per site, and a 1-lakh-record import alone can be
-   ~20MB of JSON). Everything else (employees, shifts, projects, etc.) stays
-   small and lives in localStorage as before, but attendance is stored in
-   IndexedDB instead, which doesn't have that practical ceiling. */
-const IDB_NAME = 'ams_attendance_db', IDB_STORE = 'attendance';
-function idbOpen(){
-  return new Promise((resolve,reject)=>{
-    if(!window.indexedDB){ reject(new Error('IndexedDB unavailable')); return; }
-    const req = indexedDB.open(IDB_NAME, 1);
-    req.onupgradeneeded = ()=>{
-      const db = req.result;
-      if(!db.objectStoreNames.contains(IDB_STORE)) db.createObjectStore(IDB_STORE, {keyPath:'id'});
-    };
-    req.onsuccess = ()=> resolve(req.result);
-    req.onerror = ()=> reject(req.error);
-  });
+/* ================= CLOUD SYNC HELPERS =================
+   Row <-> app-object field mapping, plus generic sync helpers, for every
+   table. Everyday app code still just edits the in-memory arrays
+   (employees, attendance, etc.) and calls saveMeta()/save()/
+   saveAttendanceDelta() exactly as before — only what's INSIDE those
+   functions changed, from localStorage/IndexedDB to Supabase. */
+async function sbFetchAll(table, selectCols){
+  let all = [], from = 0; const pageSize = 1000;
+  while(true){
+    const {data, error} = await sb.from(table).select(selectCols||'*').range(from, from+pageSize-1);
+    if(error){ console.error('Supabase fetch error ('+table+'):', error); break; }
+    all = all.concat(data||[]);
+    if(!data || data.length < pageSize) break;
+    from += pageSize;
+  }
+  return all;
 }
-async function idbGetAllAttendance(){
+async function syncMetaTable(table, arr, toRow){
   try{
-    const db = await idbOpen();
-    return await new Promise((resolve,reject)=>{
-      const tx = db.transaction(IDB_STORE,'readonly');
-      const req = tx.objectStore(IDB_STORE).getAll();
-      req.onsuccess = ()=> resolve(req.result || []);
-      req.onerror = ()=> reject(req.error);
-    });
-  }catch(e){ console.warn('IndexedDB read failed:', e); return null; }
+    const existing = await sbFetchAll(table, 'id');
+    const dbIds = new Set(existing.map(r=>r.id));
+    const localIds = new Set(arr.map(x=>x.id));
+    const toDelete = [...dbIds].filter(id=>!localIds.has(id));
+    const rows = arr.map(toRow);
+    if(rows.length){ const {error} = await sb.from(table).upsert(rows, {onConflict:'id'}); if(error) console.error('Supabase upsert error ('+table+'):', error); }
+    if(toDelete.length){ const {error} = await sb.from(table).delete().in('id', toDelete); if(error) console.error('Supabase delete error ('+table+'):', error); }
+  }catch(e){ console.error('Sync failed ('+table+'):', e); }
 }
-async function idbSaveAllAttendance(records){
-  try{
-    const db = await idbOpen();
-    await new Promise((resolve,reject)=>{
-      const tx = db.transaction(IDB_STORE,'readwrite');
-      const store = tx.objectStore(IDB_STORE);
-      store.clear();
-      records.forEach(r=> store.put(r));
-      tx.oncomplete = ()=> resolve();
-      tx.onerror = ()=> reject(tx.error);
-    });
-    return true;
-  }catch(e){ console.warn('IndexedDB write failed:', e); return false; }
-}
-async function idbApplyDelta(putRecords, deleteIds){
-  /* Writes/updates only putRecords and removes only deleteIds, in one
-     transaction, WITHOUT clearing the store first — this is what makes
-     everyday edits cheap regardless of total attendance size. */
-  try{
-    const db = await idbOpen();
-    await new Promise((resolve,reject)=>{
-      const tx = db.transaction(IDB_STORE,'readwrite');
-      const store = tx.objectStore(IDB_STORE);
-      (putRecords||[]).forEach(r=> store.put(r));
-      (deleteIds||[]).forEach(id=> store.delete(id));
-      tx.oncomplete = ()=> resolve();
-      tx.onerror = ()=> reject(tx.error);
-    });
-    return true;
-  }catch(e){ console.warn('IndexedDB delta write failed:', e); return false; }
-}
-/* One-time migration: earlier versions of this app kept attendance in
-   localStorage under 'ams_attendance'. If that key still exists, move its
-   contents into IndexedDB once, then remove it to free up localStorage space. */
-async function migrateLegacyAttendanceIfNeeded(){
-  const legacy = localStorage.getItem('ams_attendance');
-  if(!legacy) return null;
-  try{
-    const records = JSON.parse(legacy);
-    if(Array.isArray(records) && records.length) await idbSaveAllAttendance(records);
-    localStorage.removeItem('ams_attendance');
-    return records;
-  }catch(e){ return null; }
-}
+function empToRow(e){ return {id:e.id, emp_code:e.empCode, name:e.name, department:e.department, category:e.category||'Staff', position:e.position, email:e.email, phone:e.phone, join_date:e.joinDate, status:e.status, zk_pin:e.zkPin, shift_id:e.shiftId||null, project_id:e.projectId||null, auto_created:!!e.autoCreated}; }
+function empFromRow(r){ return {id:r.id, empCode:r.emp_code, name:r.name, department:r.department, category:r.category||'Staff', position:r.position, email:r.email, phone:r.phone, joinDate:r.join_date, status:r.status, zkPin:r.zk_pin, shiftId:r.shift_id, projectId:r.project_id, autoCreated:!!r.auto_created}; }
+function shiftToRow(s){ return {id:s.id, name:s.name, start_time:s.startTime, end_time:s.endTime, grace_minutes:s.graceMinutes||0, working_days:s.workingDays||[], color:s.color}; }
+function shiftFromRow(r){ return {id:r.id, name:r.name, startTime:r.start_time, endTime:r.end_time, graceMinutes:r.grace_minutes||0, workingDays:r.working_days||[], color:r.color}; }
+function rosterToRow(x){ return {id:x.id, emp_id:x.empId, date:x.date, shift_id:x.shiftId}; }
+function rosterFromRow(r){ return {id:r.id, empId:r.emp_id, date:r.date, shiftId:r.shift_id}; }
+function leaveToRow(l){ return {id:l.id, emp_id:l.empId, type:l.type, from_date:l.from, to_date:l.to, reason:l.reason, status:l.status, rejoined:!!l.rejoined}; }
+function leaveFromRow(r){ return {id:r.id, empId:r.emp_id, type:r.type, from:r.from_date, to:r.to_date, reason:r.reason, status:r.status, rejoined:!!r.rejoined}; }
+function projToRow(p){ return {id:p.id, name:p.name, code:p.code, status:p.status, description:p.description}; }
+function projFromRow(r){ return {id:r.id, name:r.name, code:r.code, status:r.status, description:r.description}; }
+function deptToRow(d){ return {id:d.id, name:d.name}; }
+function deptFromRow(r){ return {id:r.id, name:r.name}; }
+function recycleToRow(x){ return {id:x.id, deleted_at:x.deletedAt||new Date().toISOString(), payload:{employee:x.employee, attendance:x.attendance, shiftRoster:x.shiftRoster}}; }
+function recycleFromRow(r){ return {id:r.id, deletedAt:r.deleted_at, employee: r.payload? r.payload.employee : null, attendance: (r.payload && r.payload.attendance)||[], shiftRoster: (r.payload && r.payload.shiftRoster)||[]}; }
+function attToRow(a){ return {id:a.id, emp_id:a.empId, date:a.date, status:a.status, check_in:a.checkIn, check_out:a.checkOut, remarks:a.remarks||'', project:a.project||''}; }
+function attFromRow(r){ return {id:r.id, empId:r.emp_id, date:r.date, status:r.status, checkIn:r.check_in, checkOut:r.check_out, remarks:r.remarks||'', project:r.project||''}; }
+
 function seedDefaultAttendance(){
   const rows = [];
   const statuses = ['Present','Present','Present','Present','Late','Half Day','Absent'];
@@ -985,42 +974,70 @@ function seedDefaultAttendance(){
 }
 async function saveMeta(){
   /* Persists everything EXCEPT attendance — employees/departments/leaves/shifts/
-     shiftRoster/projects are small, so this is always cheap regardless of how
-     many attendance records exist. Use this for edits that don't touch
-     attendance (editing an employee, a shift, a project, etc). */
-  try{ localStorage.setItem('ams_employees', JSON.stringify(employees)); }catch(e){ console.warn('Save failed (employees):', e); }
-  try{ localStorage.setItem('ams_departments', JSON.stringify(departments)); }catch(e){ console.warn('Save failed (departments):', e); }
-  try{ localStorage.setItem('ams_leaves', JSON.stringify(leaves)); }catch(e){ console.warn('Save failed (leaves):', e); }
-  try{ localStorage.setItem('ams_shifts', JSON.stringify(shifts)); }catch(e){ console.warn('Save failed (shifts):', e); }
-  try{ localStorage.setItem('ams_shiftRoster', JSON.stringify(shiftRoster)); }catch(e){ console.warn('Save failed (shiftRoster):', e); }
-  try{ localStorage.setItem('ams_projects', JSON.stringify(projects)); }catch(e){ console.warn('Save failed (projects):', e); }
-  try{ localStorage.setItem('ams_recycleBin', JSON.stringify(recycleBin)); }catch(e){ console.warn('Save failed (recycleBin):', e); }
+     shiftRoster/projects/recycleBin are small, so this is always cheap
+     regardless of how many attendance records exist. */
+  await Promise.all([
+    syncMetaTable('departments', departments, deptToRow),
+    syncMetaTable('employees', employees, empToRow),
+    syncMetaTable('leaves', leaves, leaveToRow),
+    syncMetaTable('shifts', shifts, shiftToRow),
+    syncMetaTable('shift_roster', shiftRoster, rosterToRow),
+    syncMetaTable('projects', projects, projToRow),
+    syncMetaTable('recycle_bin', recycleBin, recycleToRow)
+  ]);
+}
+async function saveAttendanceFull(records){
+  /* FULL replace of the cloud attendance table — chunked upsert, then
+     removes anything left in the cloud that's no longer in `records`. Only
+     appropriate for genuine whole-dataset replacements (restoring a backup,
+     first-time seeding) — NOT for everyday single-record edits. */
+  try{
+    const existing = await sbFetchAll('attendance', 'id');
+    const dbIds = new Set(existing.map(r=>r.id));
+    const localIds = new Set(records.map(r=>r.id));
+    const toDelete = [...dbIds].filter(id=>!localIds.has(id));
+    const CHUNK = 500;
+    for(let i=0;i<records.length;i+=CHUNK){
+      const {error} = await sb.from('attendance').upsert(records.slice(i,i+CHUNK).map(attToRow), {onConflict:'id'});
+      if(error){ console.error('Attendance upsert error:', error); return false; }
+    }
+    for(let i=0;i<toDelete.length;i+=CHUNK){
+      const {error} = await sb.from('attendance').delete().in('id', toDelete.slice(i,i+CHUNK));
+      if(error){ console.error('Attendance delete error:', error); return false; }
+    }
+    return true;
+  }catch(e){ console.error('Attendance full save failed:', e); return false; }
 }
 async function save(){
-  /* FULL save: persists metadata AND rewrites the ENTIRE attendance table in
-     IndexedDB (clear + re-put every row). This is only appropriate for genuine
-     whole-dataset replacements (restoring a backup, loading an embedded/seed
-     dataset on first boot) — NOT for everyday single-record edits, because at
-     a million rows a full rewrite on every click would make the app crawl.
-     Everyday edits should call saveAttendanceDelta() instead, which only
-     touches the specific records that changed. */
   await saveMeta();
   invalidateAttendanceIndex();
-  const ok = await idbSaveAllAttendance(attendance);
-  if(!ok) alert('⚠ Could not save attendance data. Your browser storage may be full, or IndexedDB may be blocked (e.g. private/incognito mode). Consider downloading a backup from "Backup & Restore" to be safe.');
+  const ok = await saveAttendanceFull(attendance);
+  if(!ok) alert('⚠ Could not save attendance data to the cloud. Check your internet connection and try again.');
 }
 async function saveAttendanceDelta(putRecords, deleteIds){
   /* INCREMENTAL save: writes/updates only the attendance records passed in
      (putRecords) and deletes only the ids passed in (deleteIds), instead of
      touching the rest of a potentially million-row table. This is what keeps
      marking attendance, imports, leave approval, and timecards fast at any
-     dataset size — each action's IndexedDB cost is proportional to how many
-     rows IT changed, not how many rows exist in total. */
+     dataset size. */
   await saveMeta();
   invalidateAttendanceIndex();
   if((!putRecords || !putRecords.length) && (!deleteIds || !deleteIds.length)) return;
-  const ok = await idbApplyDelta(putRecords||[], deleteIds||[]);
-  if(!ok) alert('⚠ Could not save attendance changes. Your browser storage may be full, or IndexedDB may be blocked (e.g. private/incognito mode). Consider downloading a backup from "Backup & Restore" to be safe.');
+  try{
+    const CHUNK = 500;
+    if(putRecords && putRecords.length){
+      for(let i=0;i<putRecords.length;i+=CHUNK){
+        const {error} = await sb.from('attendance').upsert(putRecords.slice(i,i+CHUNK).map(attToRow), {onConflict:'id'});
+        if(error){ console.error('Attendance delta upsert error:', error); alert('⚠ Could not save attendance changes to the cloud.'); return; }
+      }
+    }
+    if(deleteIds && deleteIds.length){
+      for(let i=0;i<deleteIds.length;i+=CHUNK){
+        const {error} = await sb.from('attendance').delete().in('id', deleteIds.slice(i,i+CHUNK));
+        if(error){ console.error('Attendance delta delete error:', error); alert('⚠ Could not save attendance changes to the cloud.'); return; }
+      }
+    }
+  }catch(e){ console.error('Attendance delta save failed:', e); alert('⚠ Could not save attendance changes to the cloud. Check your internet connection.'); }
 }
 /* ---- Fast lookup indexes over `attendance`, built lazily and only rebuilt
    (a single O(n) pass) the next time they're read after a change — instead of
@@ -1066,45 +1083,49 @@ function getEmp(id){
   return _empByIdMap.get(id);
 }
 
-/* ================= SEED DATA ================= */
-if(!shifts){
-  shifts = [
-    {id:uid(), name:'General Shift', startTime:'09:00', endTime:'18:00', graceMinutes:15, workingDays:[1,2,3,4,5], color:'#1565c0'},
-    {id:uid(), name:'Morning Shift', startTime:'06:00', endTime:'14:00', graceMinutes:10, workingDays:[1,2,3,4,5,6], color:'#43a047'},
-    {id:uid(), name:'Night Shift', startTime:'22:00', endTime:'06:00', graceMinutes:15, workingDays:[1,2,3,4,5], color:'#7b1fa2'}
-  ];
-}
-if(!projects){
-  projects = [
-    {id:uid(), name:'Head Office', code:'HO-001', status:'Active', description:'Main office operations'},
-    {id:uid(), name:'Downtown Site', code:'PRJ-101', status:'Active', description:'Construction site downtown'},
-    {id:uid(), name:'Riverside Project', code:'PRJ-102', status:'On Hold', description:''}
-  ];
-}
-if(!departments){
-  departments = ['IT','HR','Sales','Finance','Marketing'].map(n=>({id:uid(),name:n}));
-}
-if(!employees){
-  const names = [
-    ['Aditi Sharma','IT','Software Engineer'],['Rohit Verma','IT','System Admin'],
-    ['Neha Singh','HR','HR Manager'],['Karan Mehta','Sales','Sales Executive'],
-    ['Priya Nair','Finance','Accountant'],['Vikram Rao','Marketing','Marketing Lead'],
-    ['Sanjay Gupta','Sales','Sales Executive'],['Anjali Desai','IT','QA Engineer']
-  ];
-  employees = names.map((n,i)=>({
-    id: uid(), empCode:'EMP'+(1001+i), name:n[0], department:n[1], position:n[2],
-    email: n[0].toLowerCase().replace(' ','.')+'@company.com',
-    phone: '98765'+(10000+i), joinDate:'2023-01-'+(10+i), status:'Active',
-    zkPin: String(1001+i), shiftId: shifts[0].id,
-    projectId: projects[i % projects.length] ? projects[i % projects.length].id : ''
-  }));
-}
-if(!shiftRoster) shiftRoster = [];
-if(!leaves){
-  leaves = [
-    {id:uid(), empId:employees[2].id, type:'Sick Leave', from:todayStr(), to:todayStr(), reason:'Fever', status:'Approved'},
-    {id:uid(), empId:employees[4].id, type:'Casual Leave', from:todayStr(), to:todayStr(), reason:'Personal work', status:'Pending'}
-  ];
+/* ================= SEED DATA =================
+   Only used the very first time this cloud database is empty (brand new
+   Supabase project) — called from boot() after fetching from the cloud,
+   not automatically at script-load time. */
+function seedDefaultsIfEmpty(){
+  if(!shifts.length){
+    shifts.push(
+      {id:uid(), name:'General Shift', startTime:'09:00', endTime:'18:00', graceMinutes:15, workingDays:[1,2,3,4,5], color:'#1565c0'},
+      {id:uid(), name:'Morning Shift', startTime:'06:00', endTime:'14:00', graceMinutes:10, workingDays:[1,2,3,4,5,6], color:'#43a047'},
+      {id:uid(), name:'Night Shift', startTime:'22:00', endTime:'06:00', graceMinutes:15, workingDays:[1,2,3,4,5], color:'#7b1fa2'}
+    );
+  }
+  if(!projects.length){
+    projects.push(
+      {id:uid(), name:'Head Office', code:'HO-001', status:'Active', description:'Main office operations'},
+      {id:uid(), name:'Downtown Site', code:'PRJ-101', status:'Active', description:'Construction site downtown'},
+      {id:uid(), name:'Riverside Project', code:'PRJ-102', status:'On Hold', description:''}
+    );
+  }
+  if(!departments.length){
+    departments.push(...['IT','HR','Sales','Finance','Marketing'].map(n=>({id:uid(),name:n})));
+  }
+  if(!employees.length){
+    const names = [
+      ['Aditi Sharma','IT','Software Engineer'],['Rohit Verma','IT','System Admin'],
+      ['Neha Singh','HR','HR Manager'],['Karan Mehta','Sales','Sales Executive'],
+      ['Priya Nair','Finance','Accountant'],['Vikram Rao','Marketing','Marketing Lead'],
+      ['Sanjay Gupta','Sales','Sales Executive'],['Anjali Desai','IT','QA Engineer']
+    ];
+    employees.push(...names.map((n,i)=>({
+      id: uid(), empCode:'EMP'+(1001+i), name:n[0], department:n[1], position:n[2],
+      email: n[0].toLowerCase().replace(' ','.')+'@company.com',
+      phone: '98765'+(10000+i), joinDate:'2023-01-'+(10+i), status:'Active',
+      zkPin: String(1001+i), shiftId: shifts[0].id,
+      projectId: projects[i % projects.length] ? projects[i % projects.length].id : ''
+    })));
+  }
+  if(!leaves.length && employees.length>4){
+    leaves.push(
+      {id:uid(), empId:employees[2].id, type:'Sick Leave', from:todayStr(), to:todayStr(), reason:'Fever', status:'Approved'},
+      {id:uid(), empId:employees[4].id, type:'Casual Leave', from:todayStr(), to:todayStr(), reason:'Personal work', status:'Pending'}
+    );
+  }
 }
 
 /* ================= NAVIGATION ================= */
@@ -1615,8 +1636,17 @@ async function exportRecordsCSV(btn){
 
   let empList = employees;
   if(empF) empList = empList.filter(e=>e.id===empF);
-  if(projF==='none') empList = empList.filter(e=>!e.projectId);
-  else if(projF) empList = empList.filter(e=>e.projectId===projF);
+  if(projF==='none'){
+    // Truly unassigned: no project on the profile AND no attendance punch tagged to any project.
+    const projectedEmpIds = new Set(attendance.filter(a=>a.project).map(a=>a.empId));
+    empList = empList.filter(e=>!e.projectId && !projectedEmpIds.has(e.id));
+  } else if(projF){
+    // Include anyone whose profile is assigned to this project, OR who has at
+    // least one attendance punch tagged to it — common with device imports,
+    // where the project lives on the punch record, not the employee profile.
+    const empIdsWithProjectRecords = new Set(attendance.filter(a=>a.project===projF).map(a=>a.empId));
+    empList = empList.filter(e=>e.projectId===projF || empIdsWithProjectRecords.has(e.id));
+  }
   if(cat) empList = empList.filter(e=>(e.category||'Staff')===cat);
   if(dept) empList = empList.filter(e=>e.department===dept);
   if(!empList.length){ alert('No employees match the current filters.'); return; }
@@ -3955,76 +3985,78 @@ function tryNativeRejoiningNotification(due){
     Notification.requestPermission().then(p=>{ if(p==='granted') fire(); });
   }
 }
-/* ================= BOOT ================= */
-function showEmbeddedDataBanner(){
-  if(!EMBEDDED_DATA || _autoApplyEmbedded) return; // nothing to offer, or already auto-applied
-  const bar = document.createElement('div');
-  bar.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:999;background:#fff3e0;color:#5d4037;padding:10px 18px;font-size:13px;display:flex;justify-content:center;align-items:center;gap:14px;box-shadow:0 2px 8px rgba(0,0,0,.15);';
-  const when = EMBEDDED_DATA._exportedAt ? new Date(EMBEDDED_DATA._exportedAt).toLocaleString() : 'unknown time';
-  bar.innerHTML = `<span>📦 This file also carries an embedded data snapshot (exported ${when}) — this browser already has its own data.</span>
-    <button class="btn-outline btn-sm" id="loadEmbeddedBtn">Load Embedded Data Instead</button>
-    <button class="btn-outline btn-sm" id="dismissEmbeddedBtn">Dismiss</button>`;
-  document.body.prepend(bar);
-  document.getElementById('dismissEmbeddedBtn').onclick = ()=> bar.remove();
-  document.getElementById('loadEmbeddedBtn').onclick = async ()=>{
-    if(!confirm('This will REPLACE all current data in this browser with the embedded snapshot from this file. This cannot be undone. Continue?')) return;
-    employees = EMBEDDED_DATA.employees||[];
-    departments = EMBEDDED_DATA.departments||[];
-    attendance = EMBEDDED_DATA.attendance||[];
-    leaves = EMBEDDED_DATA.leaves||[];
-    shifts = EMBEDDED_DATA.shifts||[];
-    shiftRoster = EMBEDDED_DATA.shiftRoster||[];
-    projects = EMBEDDED_DATA.projects||[];
-    invalidateEmployeeIndex();
-    await save();
-    bar.remove();
-    alert(`✅ Loaded embedded data: ${employees.length} employees, ${attendance.length.toLocaleString()} attendance records.`);
-    renderAll('dashboard');
-  };
+/* ================= AUTH + BOOT (Cloud) ================= */
+async function loadAllFromCloud(){
+  const [deptRows, empRows, shiftRows, rosterRows, leaveRows, projRows, recycleRows, attRows] = await Promise.all([
+    sbFetchAll('departments'),
+    sbFetchAll('employees'),
+    sbFetchAll('shifts'),
+    sbFetchAll('shift_roster'),
+    sbFetchAll('leaves'),
+    sbFetchAll('projects'),
+    sbFetchAll('recycle_bin'),
+    sbFetchAll('attendance')
+  ]);
+  departments = deptRows.map(deptFromRow);
+  employees = empRows.map(empFromRow);
+  shifts = shiftRows.map(shiftFromRow);
+  shiftRoster = rosterRows.map(rosterFromRow);
+  leaves = leaveRows.map(leaveFromRow);
+  projects = projRows.map(projFromRow);
+  recycleBin = recycleRows.map(recycleFromRow);
+  attendance = attRows.map(attFromRow);
+  invalidateEmployeeIndex();
+  invalidateAttendanceIndex();
 }
-(async function boot(){
-  if(_autoApplyEmbedded){
-    // Fresh browser + this file carries an embedded snapshot: adopt it as this
-    // browser's data straight away, so opening a shared file "just works".
-    attendance = EMBEDDED_DATA.attendance || [];
-    await save();
-    purgeExpiredRecycleBin();
-    renderAll('dashboard');
-    checkRejoiningNotifications();
-    return;
+async function startApp(){
+  document.getElementById('loginOverlay').style.display = 'none';
+  document.getElementById('appRoot').style.display = 'flex';
+  const {data:{user}} = await sb.auth.getUser();
+  document.getElementById('currentUserEmail').textContent = user ? user.email : '';
+
+  await loadAllFromCloud();
+  let firstRun = false;
+  if(!employees.length && !attendance.length){
+    // Brand-new, empty Supabase project — seed starter data once and push it up.
+    seedDefaultsIfEmpty();
+    firstRun = true;
   }
-  let idbRows = await idbGetAllAttendance(); // null = IndexedDB unavailable, [] = empty store, [...] = has data
-  if(idbRows === null){
-    // IndexedDB not available (old browser, disabled, or blocked e.g. some private-browsing
-    // modes) — fall back to the legacy localStorage-based storage so the app still works,
-    // just without the larger capacity.
-    try{ attendance = JSON.parse(localStorage.getItem('ams_attendance') || 'null'); }catch(e){ attendance = null; }
-    if(!attendance) attendance = seedDefaultAttendance();
-  } else if(idbRows.length){
-    attendance = idbRows;
-  } else {
-    const migrated = await migrateLegacyAttendanceIfNeeded();
-    attendance = (migrated && migrated.length) ? migrated : seedDefaultAttendance();
+  if(!attendance.length && employees.length){
+    attendance = seedDefaultAttendance();
+    firstRun = true;
   }
-  await save();
+  if(firstRun) await save();
   purgeExpiredRecycleBin();
   renderAll('dashboard');
-  showEmbeddedDataBanner();
   checkRejoiningNotifications();
+}
+async function doLogin(){
+  const email = document.getElementById('loginEmail').value.trim();
+  const password = document.getElementById('loginPassword').value;
+  const errEl = document.getElementById('loginError');
+  const btn = document.getElementById('loginBtn');
+  errEl.style.display = 'none';
+  if(!email || !password){ errEl.textContent = 'Please enter both email and password.'; errEl.style.display='block'; return; }
+  btn.disabled = true; btn.textContent = 'Signing in…';
+  const {error} = await sb.auth.signInWithPassword({email, password});
+  btn.disabled = false; btn.textContent = 'Sign In';
+  if(error){ errEl.textContent = error.message || 'Login failed. Check your email/password.'; errEl.style.display='block'; return; }
+  await startApp();
+}
+async function doLogout(){
+  if(!confirm('Sign out?')) return;
+  await sb.auth.signOut();
+  location.reload();
+}
+document.getElementById('loginPassword').addEventListener('keydown', e=>{ if(e.key==='Enter') doLogin(); });
+(async function boot(){
+  // If a session already exists (returning visit, page refresh), skip the
+  // login screen and go straight into the app.
+  const {data:{session}} = await sb.auth.getSession();
+  if(session){ await startApp(); }
 })();
 
 </script>
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script>
-const supabaseUrl = "https://ycyoimuvefewvgoquvdm.supabase.co/rest/v1/";
-const supabaseKey = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InljeW9pbXV2ZWZld3Znb3F1dmRtIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODM0OTQxMjQsImV4cCI6MjA5OTA3MDEyNH0.jDAgF0sQNdsKPfckedJgIMAeFdg_i4uwtn7lEAdbTfs";
 
-const supabase = window.supabase.createClient(
-  supabaseUrl,
-  supabaseKey
-);
-
-console.log("Supabase connected!");
-</script>
 </body>
 </html>
